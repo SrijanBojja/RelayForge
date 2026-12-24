@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "relayforge.fullname" . }}-config
+  labels:
+    {{- include "relayforge.labels" . | nindent 4 }}
+data:
+  SPRING_DATASOURCE_URL: {{ printf "jdbc:postgresql://%s:%v/%s" .Values.config.postgres.host .Values.config.postgres.port .Values.config.postgres.db | quote }}
+  SPRING_DATASOURCE_USERNAME: {{ .Values.config.postgres.username | quote }}
+  SPRING_RABBITMQ_HOST: {{ .Values.config.rabbitmq.host | quote }}
+  SPRING_RABBITMQ_PORT: {{ .Values.config.rabbitmq.port | quote }}
+  SPRING_RABBITMQ_USERNAME: {{ .Values.config.rabbitmq.username | quote }}
+  SPRING_DATA_REDIS_HOST: {{ .Values.config.redis.host | quote }}
+  SPRING_DATA_REDIS_PORT: {{ .Values.config.redis.port | quote }}
+  RELAYFORGE_RATE_LIMIT_REQUESTS_PER_MINUTE: {{ .Values.apiService.rateLimit.requestsPerMinute | quote }}

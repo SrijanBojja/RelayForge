@@ -1,0 +1,82 @@
+global:
+  imagePullPolicy: IfNotPresent
+
+apiService:
+  replicaCount: 2
+  image:
+    repository: relayforge/api-service
+    tag: "0.1.0"
+  service:
+    type: ClusterIP
+    port: 8080
+  rateLimit:
+    requestsPerMinute: 60
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+
+workerService:
+  replicaCount: 2
+  image:
+    repository: relayforge/worker-service
+    tag: "0.1.0"
+  service:
+    type: ClusterIP
+    port: 8081
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+
+console:
+  replicaCount: 1
+  image:
+    repository: relayforge/console
+    tag: "0.1.0"
+  service:
+    type: ClusterIP
+    port: 80
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+config:
+  postgres:
+    host: postgres
+    port: 5432
+    db: relayforge
+    username: relay
+  rabbitmq:
+    host: rabbitmq
+    port: 5672
+    username: relay
+  redis:
+    host: redis
+    port: 6379
+
+# Override via --set secrets.postgresPassword=... --set secrets.rabbitmqPassword=...
+# or an external secrets manager in production.
+secrets:
+  postgresPassword: "CHANGE_ME"
+  rabbitmqPassword: "CHANGE_ME"

@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "api-service"
+    metrics_path: "/actuator/prometheus"
+    static_configs:
+      - targets: ["api-service:8080"]
+
+  - job_name: "worker-service"
+    metrics_path: "/actuator/prometheus"
+    static_configs:
+      - targets: ["worker-service:8081"]
+
+  # Optional: enable RabbitMQ Prometheus plugin (`rabbitmq-plugins enable rabbitmq_prometheus`)
+  # - job_name: "rabbitmq"
+  #   static_configs:
+  #     - targets: ["rabbitmq:15692"]
+
+  # Optional: add oliver006/redis_exporter sidecar to docker-compose.yml
+  # - job_name: "redis"
+  #   static_configs:
+  #     - targets: ["redis-exporter:9121"]

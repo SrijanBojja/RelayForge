@@ -1,135 +1,94 @@
 # RelayForge
 
-RelayForge is a cloud-native webhook and event delivery engine.
+[![RelayForge CI](https://github.com/<owner>/relayforge/actions/workflows/ci.yml/badge.svg)](https://github.com/<owner>/relayforge/actions/workflows/ci.yml)
+
+RelayForge is a cloud-native webhook and event delivery engine built with Java 21 / Spring Boot 3, PostgreSQL, RabbitMQ, Redis, and a React + TypeScript operator console.
+
+## Architecture Overview
+
+| Component | Port | Responsibility & Key Guarantees |
+| --- | --- | --- |
+| `api-service` | `8080` | Endpoint registration, idempotent event ingestion (`UNIQUE (tenant_id, idempotency_key)`), Redis Lua per-tenant rate limiting (`429` + `Retry-After`), DLQ inspection & pessimistic-locked replay, Flyway migrations. |
+| `worker-service` | `8081` | Consumes `relayforge.delivery.queue`, signs payloads (`X-RelayForge-Signature: sha256=<hex>`), enforces 3s connect / 5s read HTTP timeouts, exponential backoff + jitter retries (`< 3` attempts), and routes exhausted deliveries to `relayforge.delivery.dlq`. |
+| `console` | `3000` (Nginx) / `5173` (Vite) | Utilitarian light-mode React operator UI for endpoint management, event ingestion testing, delivery status filtering, and DLQ replay. |
+| `postgres` | `5432` | Durable state for `webhook_endpoints`, `events`, and `delivery_attempts`. |
+| `rabbitmq` | `5672` / `15672` | Direct exchange `relayforge.events` -> `relayforge.delivery.queue` (`delivery.requested`), DLX `relayforge.dlx` -> `relayforge.delivery.dlq` (`delivery.failed`). |
+| `redis` | `6379` | Atomic fixed-window rate-limit counters (`relayforge:ratelimit:{tenantId}:{window}`). |
+| `prometheus` & `grafana` | `9090` / `3001` | Scrapes `/actuator/prometheus` and provisions the *RelayForge Service Overview* dashboard. |
 
 ## Repository Structure
 
 ```text
 relayforge/
-├── api-service/      # Ingestion and management API service
-├── worker-service/   # Asynchronous webhook delivery workers
-├── console/          # Web console UI
-├── infra/            # Local Docker Compose, Prometheus, and Kubernetes configs
+├── api-service/      # Spring Boot 3 ingestion, rate-limiting & DLQ replay API
+├── worker-service/   # Spring Boot 3 RabbitMQ consumer & HMAC webhook delivery worker
+├── console/          # Vite + React + TypeScript + Tailwind operator console
+├── infra/            # Docker Compose, Prometheus, Grafana provisioning & Helm chart
 │   ├── docker-compose.yml
-│   ├── k8s/
-│   └── prometheus/
-└── load-tests/       # Load and performance test suites
+│   ├── prometheus/
+│   ├── grafana/
+│   └── k8s/relayforge/
+└── load-tests/       # Grafana k6 load & idempotency/rate-limit verification suite
 ```
 
-## Local Infrastructure
+## Quick Start (Docker Compose)
 
-Start PostgreSQL, RabbitMQ, and Redis using Docker Compose from the `infra/` directory:
+Build and start the full stack (`postgres`, `rabbitmq`, `redis`, `api-service`, `worker-service`, `console`, `prometheus`, `grafana`) from `infra/`:
 
 ```bash
 cd infra
-docker compose up -d
+docker compose up --build -d
 ```
 
-Service endpoints:
-- **PostgreSQL 16**: `localhost:5432` (db: `relayforge`, user: `relay`)
-- **RabbitMQ 3.13**: `localhost:5672` (AMQP), `http://localhost:15672` (Management UI, user: `relay`)
-- **Redis 7**: `localhost:6379`
+- **Operator Console**: `http://localhost:3000`
+- **API Service**: `http://localhost:8080`
+- **Worker Service**: `http://localhost:8081`
+- **RabbitMQ Management**: `http://localhost:15672` (`relay` / `relay_dev_password`)
+- **Prometheus**: `http://localhost:9090`
+- **Grafana**: `http://localhost:3001` (`admin` / `relay_dev_password`)
 
-## End-to-End Smoke Test
-
-Start both services in separate terminals after starting the Docker infrastructure:
+To run only backing infrastructure for local IDE/Maven/Vite development:
 
 ```bash
-cd api-service && mvn spring-boot:run
+cd infra
+docker compose up -d postgres rabbitmq redis
 ```
+
+## CI/CD
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every `push` and `pull_request` to `main`:
+- **`api-service`**, **`worker-service`**: Java 21 (Temurin) + Maven cache, runs `mvn -B test`.
+- **`console`**: Node 22 + npm cache, runs `npm ci` and `npm run build`.
+- **`docker-build`**: Depends on all three jobs and builds images for `api-service`, `worker-service`, and `console` (`push: false`).
+
+## Observability
+
+Both `api-service` and `worker-service` expose Micrometer metrics at `/actuator/prometheus`. Prometheus scrapes both targets every `15s` ([`infra/prometheus/prometheus.yml`](infra/prometheus/prometheus.yml)), and Grafana auto-provisions the Prometheus datasource and **RelayForge Service Overview** dashboard ([`infra/grafana/dashboards/relayforge-overview.json`](infra/grafana/dashboards/relayforge-overview.json)) covering service health, HTTP request rate/latency, JVM heap, and GC pause rate.
+
+## Load Testing
+
+Run the Grafana k6 suite against `http://localhost:8080`:
 
 ```bash
-cd worker-service && mvn spring-boot:run
+k6 run load-tests/ingest-load.js
 ```
 
-### 1. Register a Webhook Endpoint
+See [load-tests/README.md](load-tests/README.md) for scenarios (`ingest_ramping`, `idempotency_and_ratelimit`), thresholds, and Grafana correlation.
 
-PowerShell:
-```powershell
-$endpoint = Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/endpoints" `
-  -ContentType "application/json" `
-  -Body '{"tenantId":"tenant-demo","targetUrl":"https://httpbin.org/post"}'
-$endpoint
-```
+## Kubernetes (Helm)
 
-`curl`:
+Validate and dry-run the Helm chart under `infra/k8s/relayforge/`:
+
 ```bash
-curl -s -X POST http://localhost:8080/api/v1/endpoints \
-  -H "Content-Type: application/json" \
-  -d '{"tenantId":"tenant-demo","targetUrl":"https://httpbin.org/post"}'
+helm lint infra/k8s/relayforge
+helm upgrade --install relayforge infra/k8s/relayforge --namespace relayforge --create-namespace --dry-run --debug
 ```
 
-### 2. Idempotent Event Ingestion
+See [infra/k8s/README.md](infra/k8s/README.md) for HPA flags and secret overrides.
 
-Send the same `idempotencyKey` twice. The first call returns `202 Accepted` (`duplicate: false`) and enqueues delivery; the second returns `200 OK` (`duplicate: true`) with the same `eventId` without republishing.
+## Interview Trade-Offs
 
-PowerShell:
-```powershell
-$body = '{"tenantId":"tenant-demo","idempotencyKey":"order-1001","eventType":"order.created","payload":{"orderId":1001,"amount":49.99}}'
-$first = Invoke-WebRequest -Method Post -Uri "http://localhost:8080/api/v1/events" -ContentType "application/json" -Body $body
-$first.StatusCode; $first.Content
-
-$second = Invoke-WebRequest -Method Post -Uri "http://localhost:8080/api/v1/events" -ContentType "application/json" -Body $body
-$second.StatusCode; $second.Content
-```
-
-`curl`:
-```bash
-curl -i -X POST http://localhost:8080/api/v1/events \
-  -H "Content-Type: application/json" \
-  -d '{"tenantId":"tenant-demo","idempotencyKey":"order-1001","eventType":"order.created","payload":{"orderId":1001,"amount":49.99}}'
-
-curl -i -X POST http://localhost:8080/api/v1/events \
-  -H "Content-Type: application/json" \
-  -d '{"tenantId":"tenant-demo","idempotencyKey":"order-1001","eventType":"order.created","payload":{"orderId":1001,"amount":49.99}}'
-```
-
-### 3. Poll Delivery Status
-
-Use an ID from `deliveryAttemptIds` returned by the first `POST /api/v1/events` response:
-
-PowerShell:
-```powershell
-$attemptId = ($first.Content | ConvertFrom-Json).deliveryAttemptIds[0]
-Invoke-RestMethod -Uri "http://localhost:8080/api/v1/deliveries/$attemptId"
-```
-
-`curl`:
-```bash
-curl -s http://localhost:8080/api/v1/deliveries/<attemptId>
-```
-
-### 4. DLQ Verification
-
-Register an unreachable endpoint (e.g. `http://localhost:59999/webhook`), ingest a new event, and wait ~10 seconds for all 3 attempts (2s + 4s backoff):
-
-PowerShell:
-```powershell
-Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/endpoints" `
-  -ContentType "application/json" `
-  -Body '{"tenantId":"tenant-dlq","targetUrl":"http://localhost:59999/webhook"}'
-
-$dlqEvent = Invoke-RestMethod -Method Post -Uri "http://localhost:8080/api/v1/events" `
-  -ContentType "application/json" `
-  -Body '{"tenantId":"tenant-dlq","idempotencyKey":"dlq-test-1","eventType":"order.failed","payload":{"orderId":999}}'
-
-Start-Sleep -Seconds 10
-Invoke-RestMethod -Uri "http://localhost:8080/api/v1/deliveries/$($dlqEvent.deliveryAttemptIds[0])"
-```
-
-`curl`:
-```bash
-curl -s -X POST http://localhost:8080/api/v1/endpoints \
-  -H "Content-Type: application/json" \
-  -d '{"tenantId":"tenant-dlq","targetUrl":"http://localhost:59999/webhook"}'
-
-curl -s -X POST http://localhost:8080/api/v1/events \
-  -H "Content-Type: application/json" \
-  -d '{"tenantId":"tenant-dlq","idempotencyKey":"dlq-test-1","eventType":"order.failed","payload":{"orderId":999}}'
-
-# After ~10 seconds, status will be "DLQ" with attemptCount = 3
-curl -s http://localhost:8080/api/v1/deliveries/<attemptId>
-
-# Inspect DLQ message count via RabbitMQ Management API
-curl -s -u relay:relay_dev_password http://localhost:15672/api/queues/%2F/relayforge.delivery.dlq
-```
+- **Idempotency & Post-Commit Publish**: `api-service` persists `events` + `PENDING` `delivery_attempts` inside a `TransactionTemplate` (backed by `UNIQUE (tenant_id, idempotency_key)` + `DataIntegrityViolationException` fallback) and publishes to RabbitMQ only after commit. This avoids double-publishing on duplicate requests; a full transactional outbox table + CDC/poller would further close the rare crash window between DB commit and broker publish.
+- **Redis Lua Fixed-Window vs. Sliding-Window**: `RedisRateLimiter` uses an atomic Lua script (`INCR` + `EXPIRE` on first hit + `TTL`) for O(1) memory and single-round-trip enforcement. Fixed windows can allow up to 2x burst across a minute boundary; a sorted-set sliding window or token bucket trades extra Redis memory/CPU for smoother boundary smoothing.
+- **Pessimistic Locking on DLQ Replay**: `POST /api/v1/deliveries/{id}/replay` acquires `PESSIMISTIC_WRITE` (`SELECT ... FOR UPDATE`) before transitioning `DLQ -> PENDING`, guaranteeing concurrent double-clicks return `409 Conflict` rather than publishing duplicate messages.
+- **In-Memory Retry Timer vs. DB Poller / Delayed Exchange**: `worker-service` schedules `< 3` backoff retries via `TaskScheduler` while updating `next_retry_at` in PostgreSQL, keeping consumer threads non-blocking without extra broker plugins. For multi-hour retries or pod restarts mid-backoff, a PostgreSQL `next_retry_at` sweeper or RabbitMQ dead-letter TTL queue provides durable retry scheduling.
