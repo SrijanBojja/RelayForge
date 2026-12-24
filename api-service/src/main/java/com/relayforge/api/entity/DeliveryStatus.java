@@ -4,5 +4,6 @@ public enum DeliveryStatus {
     PENDING,
     DELIVERED,
     RETRYING,
-    FAILED
+    FAILED,
+    DLQ
 }

@@ -5,3 +5,8 @@ target/
 *.iml 
 .env 
 .DS_Store
+node_modules/
+dist/
+*.tsbuildinfo
+.env.local
+.env.*.local
