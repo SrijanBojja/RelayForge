@@ -17,6 +17,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -139,5 +140,65 @@ class EventIngestionServiceTest {
         assertThat(msg.endpointId()).isEqualTo(endpoint.getId());
         assertThat(msg.targetUrl()).isEqualTo("https://example.com/webhook");
         assertThat(msg.eventType()).isEqualTo("order.created");
+    }
+
+    @Test
+    void returnsExistingEventWithoutPublishingOnConcurrentUniqueConstraintViolation() throws Exception {
+        UUID existingId = UUID.randomUUID();
+        Event existing = new Event(
+                existingId,
+                "tenant-1",
+                "idem-race",
+                "order.created",
+                objectMapper.readTree("{\"orderId\":3}")
+        );
+
+        when(eventRepository.findByTenantIdAndIdempotencyKey("tenant-1", "idem-race"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(existing));
+        when(eventRepository.saveAndFlush(any(Event.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate key value violates unique constraint"));
+
+        IngestEventRequest request = new IngestEventRequest(
+                "tenant-1",
+                "idem-race",
+                "order.created",
+                objectMapper.readTree("{\"orderId\":3}")
+        );
+
+        IngestEventResponse response = service.ingestEvent(request);
+
+        assertThat(response.eventId()).isEqualTo(existingId);
+        assertThat(response.duplicate()).isTrue();
+        assertThat(response.deliveryAttemptIds()).isEmpty();
+        verify(deliveryAttemptRepository, never()).saveAll(any());
+        verify(rabbitTemplate, never()).convertAndSend(any(String.class), any(String.class), any(Object.class));
+    }
+
+    @Test
+    void trimsTenantAndIdempotencyKeyBeforeDuplicateCheck() throws Exception {
+        UUID existingId = UUID.randomUUID();
+        Event existing = new Event(
+                existingId,
+                "tenant-1",
+                "idem-trim",
+                "order.created",
+                objectMapper.readTree("{\"orderId\":4}")
+        );
+        when(eventRepository.findByTenantIdAndIdempotencyKey("tenant-1", "idem-trim"))
+                .thenReturn(Optional.of(existing));
+
+        IngestEventRequest request = new IngestEventRequest(
+                "  tenant-1  ",
+                "  idem-trim ",
+                "order.created",
+                objectMapper.readTree("{\"orderId\":4}")
+        );
+
+        IngestEventResponse response = service.ingestEvent(request);
+
+        assertThat(response.eventId()).isEqualTo(existingId);
+        assertThat(response.duplicate()).isTrue();
+        verify(rabbitTemplate, never()).convertAndSend(any(String.class), any(String.class), any(Object.class));
     }
 }
